@@ -1486,22 +1486,24 @@ impl WaylandConnection {
         ) else {
             return;
         };
-        if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
-            state.clipboard.set(item);
-            let Some(serial) = state.serial_tracker.selection_serial() else {
-                log::warn!(
-                    "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
-                );
-                return;
-            };
-            let data_source = data_device_manager
-                .create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
-            for mime_type in TEXT_MIME_TYPES {
-                data_source.offer(mime_type.to_string());
-            }
-            data_source.offer(state.clipboard.self_mime());
-            data_device.set_selection(Some(&data_source), serial.as_raw());
+        // Not gated on focus: an app may need to replace what it put on the clipboard while
+        // unfocused (e.g. clearing a copied secret on a timer). Whether that is allowed is the
+        // compositor's call; one that refuses cancels the source, see `source_cancelled`.
+        state.clipboard.set(item);
+        let Some(serial) = state.serial_tracker.selection_serial() else {
+            log::warn!(
+                "Skipping Wayland clipboard ownership request because no keyboard or pointer press serial has been received"
+            );
+            return;
+        };
+        let data_source =
+            data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Clipboard);
+        for mime_type in TEXT_MIME_TYPES {
+            data_source.offer(mime_type.to_string());
         }
+        data_source.offer(state.clipboard.self_mime());
+        data_device.set_selection(Some(&data_source), serial.as_raw());
+        state.clipboard.set_source(data_source);
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
@@ -3059,6 +3061,7 @@ impl Dispatch<wl_data_source::WlDataSource, DataSourceKind> for WaylandClientSta
                 state.clipboard.send(mime_type, fd);
             }
             (DataSourceKind::Clipboard, wl_data_source::Event::Cancelled) => {
+                state.clipboard.source_cancelled(data_source);
                 data_source.destroy();
             }
             (DataSourceKind::Drag, wl_data_source::Event::Send { fd, .. }) => {

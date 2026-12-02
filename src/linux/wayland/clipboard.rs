@@ -7,7 +7,10 @@ use std::{
 use calloop::{LoopHandle, PostAction};
 use filedescriptor::Pipe;
 use strum::IntoEnumIterator;
-use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
+use wayland_client::{
+    Connection,
+    protocol::{wl_data_offer::WlDataOffer, wl_data_source::WlDataSource},
+};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
 use crate::linux::platform::{PIPE_READ_TIMEOUT, read_fd_with_timeout};
@@ -28,6 +31,11 @@ pub(crate) struct Clipboard {
 
     // Internal clipboard
     contents: Option<ClipboardItem>,
+    /// The data source most recently offered as the clipboard selection. Its `cancelled` event
+    /// is the only ownership signal that reaches us while unfocused: selection offers are sent
+    /// to the focused client only, so `current_offer` can still be our own long after another
+    /// client took the selection.
+    source: Option<WlDataSource>,
     primary_contents: Option<ClipboardItem>,
 
     // External clipboard
@@ -143,6 +151,7 @@ impl Clipboard {
             self_mime: format!("pid/{}", std::process::id()),
 
             contents: None,
+            source: None,
             primary_contents: None,
 
             cached_read: None,
@@ -154,6 +163,22 @@ impl Clipboard {
 
     pub fn set(&mut self, item: ClipboardItem) {
         self.contents = Some(item);
+    }
+
+    pub fn set_source(&mut self, source: WlDataSource) {
+        self.source = Some(source);
+    }
+
+    /// The compositor withdrew `source`: another client took the selection, or the compositor
+    /// refused to make `source` the selection. In both cases what we last wrote is no longer
+    /// the clipboard, so stop reporting it as such. (After a refusal an older source of ours may
+    /// still be the selection; with `contents` gone it serves nothing.) A source superseded by
+    /// our own later write is ignored.
+    pub fn source_cancelled(&mut self, source: &WlDataSource) {
+        if self.source.as_ref() == Some(source) {
+            self.source = None;
+            self.contents = None;
+        }
     }
 
     pub fn set_primary(&mut self, item: ClipboardItem) {
